@@ -1277,8 +1277,7 @@
   (adobe-app14-transform nil)
   (progressive-p nil)       ; t when decoding SOF2 (progressive) frame
   (coef-buffers nil)        ; vector of per-component fixnum arrays for DCT coefficients
-  (blocks-per-row nil)      ; vector of per-component block-row counts
-  (blocks-per-col nil))     ; vector of per-component block-column counts
+  (blocks-per-row nil))     ; vector of per-component padded row strides
 
 (defun allocate-coef-buffers (image Hmax Vmax)
   "Allocate per-component coefficient buffers for progressive decoding."
@@ -1288,22 +1287,19 @@
          (mcus-x (ceiling width (* Hmax 8)))
          (mcus-y (ceiling height (* Vmax 8)))
          (buffers (make-array ncomp))
-         (bpr (make-array ncomp))
-         (bpc (make-array ncomp)))
+         (bpr (make-array ncomp)))
     (loop for c fixnum from 0 below ncomp
           for h fixnum = (aref (descriptor-H image) c)
           for v fixnum = (aref (descriptor-V image) c)
           for blocks-x fixnum = (* mcus-x h)
           for blocks-y fixnum = (* mcus-y v)
           do (setf (aref bpr c) blocks-x)
-             (setf (aref bpc c) blocks-y)
              (setf (aref buffers c)
                    (make-array (* blocks-x blocks-y 64)
                                :element-type 'fixnum
                                :initial-element 0)))
-    (setf (descriptor-coef-buffers image) buffers)
-    (setf (descriptor-blocks-per-row image) bpr)
-    (setf (descriptor-blocks-per-col image) bpc)))
+    (setf (descriptor-coef-buffers image) buffers
+          (descriptor-blocks-per-row image) bpr)))
 
 (defun read-jpeg-byte (image)
   (declare #.*optimize*)
@@ -1980,9 +1976,17 @@
       ;; Normal completion (no EOB)
       0)))
 
-;;; Main progressive chunk decoder - processes one restart interval
-(defun decode-progressive-chunk (image scan)
-  "Decode one restart interval of a progressive scan into coefficient buffers."
+(defun read-progressive-marker (image)
+  "Return the marker after the entropy data in IMAGE."
+  (unless (= (read-jpeg-byte image) #xff)
+    (error 'jpeg-decoder-error))
+  (let ((marker (read-marker image)))
+    (if (zerop marker)
+        (error 'jpeg-decoder-error)
+        marker)))
+
+(defun decode-progressive-coefficients (image scan &key max-h max-v)
+  "Decode the coefficients of SCAN into IMAGE and return the next marker."
   (let* ((nextbit (make-nextbit 0 0))
          (ncomp (scan-ncomp scan))
          (ss (scan-ss scan))
@@ -2001,10 +2005,11 @@
                                do (setf (aref comp-indices i) pos)
                                collecting (list (aref (descriptor-H image) pos)
                                                 (aref (descriptor-V image) pos)))))
-         (Hmax (loop for entry across fr maximize (the fixnum (first entry))))
-         (Vmax (loop for entry across fr maximize (the fixnum (second entry))))
-         (mcus-x (ceiling (descriptor-width image) (* Hmax 8)))
-         (mcus-y (ceiling (descriptor-height image) (* Vmax 8)))
+         (mcus-x (ceiling (descriptor-width image) (* max-h 8)))
+         (mcus-y (ceiling (descriptor-height image) (* max-v 8)))
+         (interval (descriptor-restart-interval image))
+         (next-restart interval)
+         (restart-index 0)
          ;; Huffman tables for each component in scan
          ;; huff-ac stores DC tables (tc=0), huff-dc stores AC tables (tc=1)
          ;; For DC scans use Td (high nibble) to select DC table from huff-ac
@@ -2024,65 +2029,79 @@
          (preds (make-array ncomp :initial-element 0 :element-type 'sint16))
          (eobrun 0))
     (declare #.*optimize*
-             (type fixnum ncomp ss se ah al Hmax Vmax mcus-x mcus-y eobrun)
+             (type fixnum ncomp ss se ah al max-h max-v mcus-x mcus-y eobrun
+                   interval next-restart restart-index)
              (type (simple-array fixnum (*)) comp-indices)
              (type (simple-array sint16 (*)) preds))
-    ;; scan-x is used as a linear MCU/block counter to persist across restart intervals
-    (catch 'marker
-      (if (= ncomp 1)
-          ;; Non-interleaved scan: raster order over all blocks of one component
-          (let* ((ci (aref comp-indices 0))
-                 (coef-buf (aref (descriptor-coef-buffers image) ci))
-                 (bpr (aref (descriptor-blocks-per-row image) ci))
-                 (bpc (aref (descriptor-blocks-per-col image) ci))
-                 (total-blocks (* bpr bpc))
-                 (dc-tab (when dc-tables (aref dc-tables 0)))
-                 (ac-tab (when ac-tables (aref ac-tables 0))))
-            (declare (type fixnum ci bpr bpc total-blocks)
-                     (type (simple-array fixnum (*)) coef-buf))
-            (loop for block-idx fixnum from (scan-x scan) below total-blocks
-                  for offset fixnum = (* block-idx 64) do
-                  (cond
-                    ;; DC first
-                    ((and dc-scan-p first-scan-p)
-                     (decode-dc-first coef-buf offset al dc-tab nextbit image preds 0))
-                    ;; DC refine
-                    (dc-scan-p
-                     (decode-dc-refine coef-buf offset al nextbit image))
-                    ;; AC first
-                    (first-scan-p
-                     (setf eobrun (decode-ac-first coef-buf offset ss se al ac-tab nextbit image eobrun)))
-                    ;; AC refine
-                    (t
-                     (setf eobrun (decode-ac-refine coef-buf offset ss se al ac-tab nextbit image eobrun))))
-                  (setf (scan-x scan) (1+ block-idx))))
-          ;; Interleaved scan (DC only - AC scans must be non-interleaved per spec)
-          (let ((total-mcus (* mcus-x mcus-y)))
-            (declare (type fixnum total-mcus))
-            (loop for mcu-idx fixnum from (scan-x scan) below total-mcus
-                  for mcu-x fixnum = (mod mcu-idx mcus-x)
-                  for mcu-y fixnum = (floor mcu-idx mcus-x) do
-                  (loop for comp fixnum from 0 below ncomp
-                        for ci fixnum = (aref comp-indices comp)
-                        for coef-buf = (aref (descriptor-coef-buffers image) ci)
-                        for bpr fixnum = (aref (descriptor-blocks-per-row image) ci)
-                        for blocks-y fixnum = (second (aref fr comp))
-                        for blocks-x fixnum = (first (aref fr comp))
-                        for dc-tab = (aref dc-tables comp) do
-                        (loop for by fixnum from 0 below blocks-y do
-                              (loop for bx fixnum from 0 below blocks-x
-                                    for block-row fixnum = (+ (* mcu-y blocks-y) by)
-                                    for block-col fixnum = (+ (* mcu-x blocks-x) bx)
-                                    for block-idx fixnum = (+ (* block-row bpr) block-col)
-                                    for offset fixnum = (* block-idx 64) do
-                                    (if first-scan-p
-                                        (decode-dc-first coef-buf offset al dc-tab nextbit image preds comp)
-                                        (decode-dc-refine coef-buf offset al nextbit image)))))
-                  (setf (scan-x scan) (1+ mcu-idx))))))))
+    (labels ((begin-mcu (index)
+               ;; Read the restart marker before the padding can be read as refinement bits.
+               (when (and (plusp interval) (= index next-restart))
+                 (unless (and (zerop eobrun)
+                              (= (read-progressive-marker image) (+ +M_RST0+ restart-index)))
+                   (error 'jpeg-decoder-error))
+                 (setf nextbit (make-nextbit 0 0)
+                       restart-index (mod (1+ restart-index) 8))
+                 (fill preds 0)
+                 (incf next-restart interval))))
+      (unless
+          (eq t
+              (catch 'marker
+                (if (= ncomp 1)
+                    ;; The scan omits the blocks used to pad interleaved MCUs.
+                    (let* ((ci (aref comp-indices 0))
+                           (coef-buf (aref (descriptor-coef-buffers image) ci))
+                           (stride (aref (descriptor-blocks-per-row image) ci))
+                           (blocks-x (ceiling (* (descriptor-width image) (first (aref fr 0)))
+                                              (* max-h 8)))
+                           (blocks-y (ceiling (* (descriptor-height image) (second (aref fr 0)))
+                                              (* max-v 8)))
+                           (dc-tab (when dc-tables (aref dc-tables 0)))
+                           (ac-tab (when ac-tables (aref ac-tables 0)))
+                           (mcu-index 0))
+                      (declare (type fixnum ci stride blocks-x blocks-y mcu-index)
+                               (type (simple-array fixnum (*)) coef-buf))
+                      (loop for y fixnum below blocks-y do
+                            (loop for x fixnum below blocks-x
+                                  for offset fixnum = (* (+ (* y stride) x) 64) do
+                                  (begin-mcu mcu-index)
+                                  (cond
+                                    ((and dc-scan-p first-scan-p)
+                                     (decode-dc-first coef-buf offset al dc-tab nextbit image preds 0))
+                                    (dc-scan-p
+                                     (decode-dc-refine coef-buf offset al nextbit image))
+                                    (first-scan-p
+                                     (setf eobrun (decode-ac-first coef-buf offset ss se al ac-tab
+                                                                  nextbit image eobrun)))
+                                    (t
+                                     (setf eobrun (decode-ac-refine coef-buf offset ss se al ac-tab
+                                                                   nextbit image eobrun))))
+                                  (incf mcu-index))))
+                    (loop for mcu-index fixnum below (* mcus-x mcus-y)
+                          for mcu-x fixnum = (mod mcu-index mcus-x)
+                          for mcu-y fixnum = (floor mcu-index mcus-x) do
+                          (begin-mcu mcu-index)
+                          (loop for comp fixnum below ncomp
+                                for ci fixnum = (aref comp-indices comp)
+                                for coef-buf = (aref (descriptor-coef-buffers image) ci)
+                                for stride fixnum = (aref (descriptor-blocks-per-row image) ci)
+                                for blocks-y fixnum = (second (aref fr comp))
+                                for blocks-x fixnum = (first (aref fr comp))
+                                for dc-tab = (aref dc-tables comp) do
+                                (loop for by fixnum below blocks-y do
+                                      (loop for bx fixnum below blocks-x
+                                            for block-row fixnum = (+ (* mcu-y blocks-y) by)
+                                            for block-col fixnum = (+ (* mcu-x blocks-x) bx)
+                                            for offset fixnum = (* (+ (* block-row stride) block-col) 64) do
+                                            (if first-scan-p
+                                                (decode-dc-first coef-buf offset al dc-tab nextbit image preds comp)
+                                                (decode-dc-refine coef-buf offset al nextbit image)))))))
+                (zerop eobrun)))
+        (error 'jpeg-decoder-error)))
+    (read-progressive-marker image)))
 
 ;;; Reads SOS header and decodes one progressive scan
-(defun decode-progressive-scan (image)
-  "Read SOS header and decode one progressive scan into coefficient buffers."
+(defun decode-progressive-scan (image &key max-h max-v)
+  "Decode one progressive scan from IMAGE and return the next marker."
   (let ((scan (make-scan)))
     (read-jpeg-byte image) ; length
     (read-jpeg-byte image)
@@ -2096,11 +2115,7 @@
     (let ((ahal (read-jpeg-byte image)))
       (setf (scan-ah scan) (ash ahal -4))
       (setf (scan-al scan) (logand ahal 15)))
-    (if (= (descriptor-restart-interval image) 0)
-        (decode-progressive-chunk image scan)
-      (loop for term = (decode-progressive-chunk image scan)
-            while (eq 'restart term)
-            finally (return term)))))
+    (decode-progressive-coefficients image scan :max-h max-h :max-v max-v)))
 
 ;;; Convert accumulated coefficients to pixel data
 (defun finalize-progressive (image)
@@ -2201,7 +2216,7 @@
     (loop with term fixnum = 0 do
           (let ((marker (interpret-markers image term)))
             (cond ((= marker +M_SOS+)
-                   (setf term (or (decode-progressive-scan image) 0)))
+                   (setf term (decode-progressive-scan image :max-h Hmax :max-v Vmax)))
                   ((= marker +M_EOI+)
                    (return))
                   (t (error 'unsupported-jpeg-frame-marker)))))
