@@ -2337,23 +2337,25 @@
 	      :element-type 'uint8
 	      :initial-element 0))
 
-(defun decode-frame-beginning (image buffer)
+(defun read-frame-dimensions (image)
+  "Read the frame geometry without allocating any pixel storage."
   (read-jpeg-byte image) ; length
   (read-jpeg-byte image)
   (read-jpeg-byte image) ; sample precision
-  (let ((height (read-word image))
-        (width (read-word image))
-        (ncomp (read-jpeg-byte image)))
-    (if (arrayp buffer)
-        (if (< (length buffer) (* (setf (descriptor-height image) height)
-                                  (setf (descriptor-width image) width)
-                                  (setf (descriptor-ncomp image) ncomp)))
-            (error 'invalid-buffer-supplied :buffer buffer)
-            (setf (descriptor-buffer image) buffer))
-        (setf (descriptor-buffer image)
-              (allocate-buffer (setf (descriptor-height image) height)
-                               (setf (descriptor-width image) width)
-                               (setf (descriptor-ncomp image) ncomp))))))
+  (setf (descriptor-height image) (read-word image)
+        (descriptor-width image) (read-word image)
+        (descriptor-ncomp image) (read-jpeg-byte image)))
+
+(defun decode-frame-beginning (image buffer)
+  (read-frame-dimensions image)
+  (let ((height (descriptor-height image))
+        (width (descriptor-width image))
+        (ncomp (descriptor-ncomp image)))
+    (setf (descriptor-buffer image)
+          (cond ((not (arrayp buffer)) (allocate-buffer height width ncomp))
+                ((< (length buffer) (* height width ncomp))
+                 (error 'invalid-buffer-supplied :buffer buffer))
+                (t buffer)))))
 
 ;;; Frame decoding subroutine
 (defun decode-frame (image buffer)
@@ -2422,41 +2424,24 @@ Supports both baseline and progressive DCT-based JPEGs."
 
 (defun decode-source (image buffer colorspace-conversion decode-frame)
   "Decode the current source of IMAGE, optionally stopping at the frame header."
-     (unless (= (read-marker image) +M_SOI+)
-      (error 'unrecognized-file-format))
-     (let ((marker (interpret-markers image 0)))
-       (if decode-frame
-           (cond ((= +M_SOF0+ marker)
-                  (decode-frame image buffer)
-                  (when colorspace-conversion
-                    (cond ((and (= (descriptor-ncomp image) 3) (eql (descriptor-adobe-app14-transform image) :ycbcr-rgb))
-                           (inverse-colorspace-convert image))
-                          ((eql (descriptor-adobe-app14-transform image) :ycck-cmyk)
-                           (ycck-cmyk-convert image))
-                          ((= (descriptor-ncomp image) 3)
-                           (inverse-colorspace-convert image)))))
-                 ((= +M_SOF2+ marker)
-                  (decode-progressive-frame image buffer)
-                  (when colorspace-conversion
-                    (cond ((and (= (descriptor-ncomp image) 3) (eql (descriptor-adobe-app14-transform image) :ycbcr-rgb))
-                           (inverse-colorspace-convert image))
-                          ((eql (descriptor-adobe-app14-transform image) :ycck-cmyk)
-                           (ycck-cmyk-convert image))
-                          ((= (descriptor-ncomp image) 3)
-                           (inverse-colorspace-convert image)))))
-                 (t (error 'unsupported-jpeg-format :code marker)))
-           ;; decode-frame-beginning supports baselnie DCT frames
-           ;; and progressive DCT frames, so allow those
-           (cond ((or (= +M_SOF0+ marker)
-                      (= +M_SOF2+ marker))
-                  (decode-frame-beginning image nil))
-                 (t (error 'unsupported-jpeg-format :code marker)))))
-     (values (when decode-frame
-               (descriptor-buffer image))
-             (descriptor-height image)
-             (descriptor-width image)
-             (descriptor-ncomp image)
-           (descriptor-adobe-app14-transform image)))
+  (unless (= (read-marker image) +M_SOI+)
+    (error 'unrecognized-file-format))
+  (let ((marker (interpret-markers image 0)))
+    (unless (or (= marker +M_SOF0+) (= marker +M_SOF2+))
+      (error 'unsupported-jpeg-format :code marker))
+    (cond ((not decode-frame) (read-frame-dimensions image))
+          ((= marker +M_SOF0+) (decode-frame image buffer))
+          (t (decode-progressive-frame image buffer))))
+  (when (and decode-frame colorspace-conversion)
+    (cond ((eql (descriptor-adobe-app14-transform image) :ycck-cmyk)
+           (ycck-cmyk-convert image))
+          ((= (descriptor-ncomp image) 3)
+           (inverse-colorspace-convert image))))
+  (values (when decode-frame (descriptor-buffer image))
+          (descriptor-height image)
+          (descriptor-width image)
+          (descriptor-ncomp image)
+          (descriptor-adobe-app14-transform image)))
 
 ;;; Top level decoder function
 (defun decode-image (filename &key buffer (colorspace-conversion t) cached-source-p (decode-frame t))
@@ -2471,13 +2456,7 @@ Supports both baseline and progressive DCT-based JPEGs."
   "Return the height and width of the JPEG data read from STREAM. Does less work than
 DECODE-STREAM and also supports progressive DCT-based JPEGs."
   (multiple-value-bind (nil-buffer height width ncomp adobe-app14-transform)
-      (apply #'decode-image stream
-             :decode-frame nil
-             (append
-              (when descriptor
-                `(:descriptor ,descriptor))
-              (when cached-source-p
-                `(:cached-source-p ,cached-source-p))))
+      (decode-stream stream :decode-frame nil :descriptor descriptor :cached-source-p cached-source-p)
     (declare (ignore nil-buffer))
     (values height width ncomp adobe-app14-transform)))
 

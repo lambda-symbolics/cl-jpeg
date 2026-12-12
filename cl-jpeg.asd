@@ -20,4 +20,5 @@
              (declare (ignore operation system))
              (uiop:symbol-call '#:jpeg '#:test-grayscale-encoding)
              (uiop:symbol-call '#:jpeg '#:test-descriptor-reuse)
+             (uiop:symbol-call '#:jpeg '#:test-frame-dimensions)
              (uiop:symbol-call '#:jpeg '#:test-progressive-decode)))

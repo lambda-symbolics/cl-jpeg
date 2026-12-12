@@ -36,3 +36,15 @@
       (check-file "tests/odd-420-baseline.jpg" nil)
       (check-file "tests/odd-420-progressive.jpg" t)
       (check-file "tests/odd-420-baseline.jpg" nil))))
+
+(defun test-frame-dimensions ()
+  "Probe both frame kinds without creating a raster."
+  (dolist (name '("tests/odd-420-baseline.jpg" "tests/odd-420-progressive.jpg"))
+    (let ((file (asdf:system-relative-pathname "cl-jpeg/tests" name))
+          (image (make-descriptor)))
+      (assert (equal (multiple-value-list (jpeg-file-dimensions file)) '(19 23 3 nil)))
+      (with-open-file (in file :element-type 'uint8)
+        (assert (equal (multiple-value-list (decode-stream-height-width-ncomp in :descriptor image))
+                       '(19 23 3 nil)))
+        (assert (plusp (file-position in)))
+        (assert (null (descriptor-buffer image)))))))
