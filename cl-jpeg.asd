@@ -14,7 +14,9 @@
   :components ((:module "tests"
                 :components ((:static-file "odd-420-baseline.jpg")
                              (:static-file "odd-420-progressive.jpg")
+                             (:file "codec")
                              (:file "progressive"))))
   :perform (asdf:test-op (operation system)
              (declare (ignore operation system))
+             (uiop:symbol-call '#:jpeg '#:test-grayscale-encoding)
              (uiop:symbol-call '#:jpeg '#:test-progressive-decode)))

@@ -67,20 +67,14 @@
 
 ;;; Provides simple user interface for encoder: quality may vary 1 to 5 (decreasing)
 (defun encoding-wrapper (filename image ncomp h w &key (quality 4))
-  (case quality
-    ;; quite good
-    (1 (encode-image filename image ncomp h w
-                     :q-tabs (vector +q-luminance-hi+ +q-chrominance-hi+) :sampling '((1 1)(1 1)(1 1))))
-    ;; quite good either
-    (2 (encode-image filename image ncomp h w
-                     :q-tabs (vector +q-luminance-hi+ +q-chrominance-hi+) :sampling '((2 2)(1 1)(1 1))))
-    ;; satisfactory
-    (3 (encode-image filename image ncomp h w
-                     :q-tabs (vector +q-luminance+ +q-chrominance+) :sampling '((1 1)(1 1)(1 1))))
-    ;; fair, but slightly worse
-    (4 (encode-image filename image ncomp h w
-                     :q-tabs (vector +q-luminance+ +q-chrominance+) :sampling '((2 2)(1 1)(1 1))))
-    ;; poor, but tolerable in a case of blurry original, gives a sufficient compression
-    (5 (encode-image filename image ncomp h w
-                     :q-tabs (vector +q-luminance+ +q-chrominance+) :sampling '((2 3)(1 1)(1 1))))
-    (otherwise (error "Illegal encoding quality number specified (valid 1 till 5)"))))
+  (let* ((sampling (case quality
+                     ((1 3) '((1 1) (1 1) (1 1)))
+                     ((2 4) '((2 2) (1 1) (1 1)))
+                     (5 '((2 3) (1 1) (1 1)))
+                     (otherwise (error "Illegal encoding quality number specified (valid 1 till 5)"))))
+         (tables (if (<= quality 2)
+                     (vector +q-luminance-hi+ +q-chrominance-hi+)
+                     +q-tables+)))
+    (encode-image filename image ncomp h w
+                  :q-tabs (if (= ncomp 1) (subseq tables 0 1) tables)
+                  :sampling sampling)))

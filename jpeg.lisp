@@ -1072,7 +1072,8 @@
 
 ;;; Main encoder function (user interface)
 (defun encode-image-stream (out-stream image ncomp h w
-                            &key (q-tabs +q-tables+) (sampling '((2 2)(1 1)(1 1))) (q-factor 64))
+                            &key (q-tabs (if (= ncomp 1) (vector +q-luminance+) +q-tables+))
+                              (sampling '((2 2)(1 1)(1 1))) (q-factor 64))
   (declare #.*optimize*
            (type fixnum ncomp h w q-factor)
            (type uint8-array image))
@@ -1113,7 +1114,7 @@
     (declare (type (simple-array sint16-2d-array (*)) YUV sampled-buf))
     (cond ((/= ncomp (length sampling))
            (error 'invalid-sampling-list :ncomp ncomp))
-          ((> (length q-tabs) ncomp)
+          ((not (< (reduce #'max tqv) (length q-tabs) (1+ ncomp)))
            (error 'invalid-quantization-tables))
           ((zerop q-factor)
            (error 'invalid-q-factor))
