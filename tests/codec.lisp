@@ -48,3 +48,23 @@
                        '(19 23 3 nil)))
         (assert (plusp (file-position in)))
         (assert (null (descriptor-buffer image)))))))
+
+(defun test-grayscale-bmp ()
+  "Compare padded, bottom-up BMP rows with an asymmetric decoded image."
+  (uiop:with-temporary-file (:pathname jpeg :type "jpg")
+    :close-stream
+    (uiop:with-temporary-file (:pathname bmp :type "bmp")
+      :close-stream
+      (let ((pixels (allocate-buffer 2 3 1)))
+        (replace pixels #(20 80 220 70 150 180))
+        (encode-image jpeg pixels 1 2 3))
+      (delete-file bmp)
+      (jpeg-to-bmp :infile jpeg :outfile bmp)
+      (let ((decoded (decode-image jpeg)))
+        (with-open-file (in bmp :element-type 'uint8)
+          (file-position in 54)
+          (loop for y downfrom 1 to 0 do
+            (dotimes (x 3)
+              (loop repeat 3 do (assert (= (read-byte in) (aref decoded (+ (* y 3) x))))))
+            (loop repeat 3 do (assert (zerop (read-byte in)))))
+          (assert (null (read-byte in nil))))))))

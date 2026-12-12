@@ -47,7 +47,7 @@
         (ecase number-components
           (1
            (loop :for y :from (1- h) :downto 0 :do
-                 (loop :for x :from (1- w) :downto 0 :do
+                 (loop :for x :from 0 :below w :do
                        (let ((grey (aref rgb (+ x (* y w)))))
                          (write-byte grey o)
                          (write-byte grey o)
