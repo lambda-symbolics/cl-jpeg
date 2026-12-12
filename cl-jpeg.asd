@@ -19,4 +19,5 @@
   :perform (asdf:test-op (operation system)
              (declare (ignore operation system))
              (uiop:symbol-call '#:jpeg '#:test-grayscale-encoding)
+             (uiop:symbol-call '#:jpeg '#:test-descriptor-reuse)
              (uiop:symbol-call '#:jpeg '#:test-progressive-decode)))

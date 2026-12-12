@@ -20,3 +20,19 @@
                                      :q-tabs (vector +q-luminance+))
                 nil)
             (invalid-quantization-tables () t))))
+
+(defun test-descriptor-reuse ()
+  "Read successive streams through a descriptor, alternating input modes."
+  (let ((image (make-descriptor)))
+    (flet ((check-file (name cached)
+             (let* ((file (asdf:system-relative-pathname "cl-jpeg/tests" name))
+                    (expected (multiple-value-list (decode-image file))))
+               (with-open-file (in file :element-type 'uint8)
+                 (assert (equalp expected (multiple-value-list
+                                           (decode-stream in :descriptor image :cached-source-p cached)))))
+               (when cached
+                 (assert (equalp expected (multiple-value-list
+                                           (decode-stream nil :descriptor image :cached-source-p t))))))))
+      (check-file "tests/odd-420-baseline.jpg" nil)
+      (check-file "tests/odd-420-progressive.jpg" t)
+      (check-file "tests/odd-420-baseline.jpg" nil))))

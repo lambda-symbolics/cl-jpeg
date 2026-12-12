@@ -1272,8 +1272,7 @@
        '(0  0  0  0  0  0  0  0)
        '(0  0  0  0  0  0  0  0))
       :type sint16-2d-array)	; Temporary workspace for IDCT
-  (byte-reader #'(lambda () ;in case setup fails somehow
-		   (error 'jpeg-decoder-error)) :type function)
+  (byte-reader nil :type (or null function))
   (source-cache)
   (adobe-app14-transform nil)
   (progressive-p nil)       ; t when decoding SOF2 (progressive) frame
@@ -2383,37 +2382,46 @@
 		 (error 'unsupported-jpeg-frame-marker))
 	       (setf term (decode-scan image j)))))
 
+(defun cached-byte-reader (image stream)
+  "Return a reader starting at the beginning of the supplied or preloaded cache."
+  (let ((cache (descriptor-source-cache image))
+        (pos 0))
+    (when stream
+      (when (or (null cache) (and (typep stream 'file-stream) (< (length cache) (file-length stream))))
+        (setf cache (make-array (file-length stream) :element-type 'uint8)
+              (descriptor-source-cache image) cache))
+      (read-sequence cache stream))
+    (unless cache (error 'invalid-buffer-supplied))
+    (lambda ()
+      (declare #.*optimize* (type uint8-array cache) (type fixnum pos))
+      (prog1 (aref cache pos) (incf pos)))))
 (defun decode-stream (stream &key buffer (colorspace-conversion t) descriptor cached-source-p (decode-frame t))
   "Return image array, height, width, number of components and APP14 Adobe transform.
 Supports both baseline and progressive DCT-based JPEGs."
   (when (and (null stream) (not cached-source-p))
     (error 'invalid-buffer-supplied))
   (when descriptor
+    (setf (descriptor-restart-interval descriptor) 0
+          (descriptor-adobe-app14-transform descriptor) nil
+          (descriptor-progressive-p descriptor) nil)
     (loop for scan across (descriptor-scans descriptor) do ;required if we reuse descriptors
 	 (setf (scan-x scan) 0
 	       (scan-y scan) 0)))
   (let* ((image (or descriptor (make-descriptor)))
-	 (pos 0))
-    (cond (cached-source-p
-           (when (or (not (typep (descriptor-source-cache image) 'array))
-                     (and (typep stream 'file-stream) (< (length (descriptor-source-cache image)) (file-length stream))))
-             (setf (descriptor-source-cache image) (make-array (file-length stream) :element-type 'uint8)))
-           (when stream ;; NULL stream means the cache in descriptor is already read
-             (read-sequence (descriptor-source-cache image) stream))
-           (let ((cache (descriptor-source-cache image)))
-             (setf (descriptor-byte-reader image)
-                   #'(lambda ()
-                       (declare #.*optimize*
-                                (type uint8-array cache)
-                                (type fixnum pos))
-                       (prog1 (aref cache pos) (incf pos))))))
-          ;; if descriptor is NULL or the descriptor's byte-reader is
-          ;; NULL, set it here.
-          ((or (not descriptor)
-               (not (descriptor-byte-reader descriptor)))
+         (reader (descriptor-byte-reader image)))
+    ;; A caller-supplied reader takes precedence for uncached input. Never
+    ;; leave a stream closure or exhausted cache reader on a reused descriptor.
+    (unwind-protect
+         (progn
            (setf (descriptor-byte-reader image)
-                 #'(lambda ()
-                     (read-byte stream)))))
+                 (cond (cached-source-p (cached-byte-reader image stream))
+                       (reader reader)
+                       (t (lambda () (read-byte stream)))))
+           (decode-source image buffer colorspace-conversion decode-frame))
+      (setf (descriptor-byte-reader image) reader))))
+
+(defun decode-source (image buffer colorspace-conversion decode-frame)
+  "Decode the current source of IMAGE, optionally stopping at the frame header."
      (unless (= (read-marker image) +M_SOI+)
       (error 'unrecognized-file-format))
      (let ((marker (interpret-markers image 0)))
@@ -2448,7 +2456,7 @@ Supports both baseline and progressive DCT-based JPEGs."
              (descriptor-height image)
              (descriptor-width image)
              (descriptor-ncomp image)
-             (descriptor-adobe-app14-transform image))))
+           (descriptor-adobe-app14-transform image)))
 
 ;;; Top level decoder function
 (defun decode-image (filename &key buffer (colorspace-conversion t) cached-source-p (decode-frame t))
