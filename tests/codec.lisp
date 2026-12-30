@@ -11,6 +11,15 @@
                  (assert (every (lambda (value) (<= 63 value 65)) decoded)))))
         (encode-image file pixels 1 8 8)
         (check-image)
+        (flet ((encode (entry factor)
+                 (let ((table (map 'vector (lambda (row) (fill (copy-seq row) entry))
+                                   +q-luminance+)))
+                   (encode-image file pixels 1 8 8 :q-tabs (vector table) :q-factor factor)
+                   (with-open-file (in file :element-type 'uint8)
+                     (loop for byte = (read-byte in nil) while byte collect byte)))))
+          ;; Compare with explicit tables at the identity factor, including ties and the minimum.
+          (loop for (factor expected) in '((32 6) (48 8) (63 11) (1 1)) do
+            (assert (equal (encode 11 factor) (encode expected 64)))))
         (loop for quality from 1 to 5 do
           (encoding-wrapper file pixels 1 8 8 :quality quality)
           (check-image)))))

@@ -809,11 +809,10 @@
 	   (type uint8-2d-array table)
 	   (type uint8 q-factor))
   (when (/= q-factor 64)
-    (let ((factor (the uint8 (/ q-factor 64))))
-      (loop for q-row of-type uint8-array across table do
-            (loop for x fixnum from 0 to 7 do
-                  (setf (aref q-row x)
-                        (the fixnum (round (* (aref q-row x) factor)))))))))
+    (loop for q-row of-type uint8-array across table do
+      (dotimes (x 8)
+        (setf (aref q-row x)
+              (max 1 (round (* (aref q-row x) q-factor) 64)))))))
 
 ;;; Function that maps value into SSSS
 (defun csize (n)
